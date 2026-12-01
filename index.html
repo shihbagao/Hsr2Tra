@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="高鐵轉台鐵">
+<meta name="theme-color" content="#111418">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<title>高鐵轉台鐵</title>
+<style>
+:root{--bg:#111418;--card:#1b2027;--line:#2a313b;--txt:#e9edf2;--sub:#8b96a5;--hsr:#f08a24;--tra:#3b82f6;--ok:#22c55e;--mid:#eab308;--bad:#ef4444}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--txt);font:16px/1.4 -apple-system,"PingFang TC",sans-serif;padding:env(safe-area-inset-top) 12px calc(env(safe-area-inset-bottom) + 16px)}
+header{position:sticky;top:0;background:var(--bg);padding:10px 0 8px;z-index:2}
+.tabs{display:flex;gap:6px}
+.tabs button,.days button{flex:1;border:0;border-radius:10px;padding:10px;background:var(--card);color:var(--sub);font-size:15px;font-weight:600}
+.tabs button.on{background:var(--txt);color:var(--bg)}
+.row{display:flex;justify-content:space-between;align-items:center;margin-top:8px;gap:8px}
+.days{display:flex;gap:6px;flex:1}
+.days button{padding:6px;font-size:13px}.days button.on{color:var(--txt);outline:1px solid var(--sub)}
+.icon{background:none;border:0;color:var(--sub);font-size:22px;padding:0 6px}
+.route{color:var(--sub);font-size:13px;margin-top:6px}
+.card{background:var(--card);border-radius:14px;padding:12px;margin-top:10px}
+.card.gone{opacity:.45}
+.leg{display:flex;align-items:baseline;gap:8px}
+.tag{font-size:11px;font-weight:700;padding:2px 6px;border-radius:6px;color:#fff;flex:none}
+.hsr{background:var(--hsr)}.tra{background:var(--tra)}
+.t{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums}
+.arr{color:var(--sub);font-variant-numeric:tabular-nums}
+.no{color:var(--sub);font-size:12px;margin-left:auto}
+.conn{margin-top:8px;border-top:1px dashed var(--line);padding-top:8px;display:grid;gap:4px}
+.c{display:flex;align-items:baseline;gap:8px;font-variant-numeric:tabular-nums}
+.c .t{font-size:17px}
+.w{font-size:12px;font-weight:700;padding:1px 6px;border-radius:6px;color:#111}
+.w.ok{background:var(--ok)}.w.mid{background:var(--mid)}.w.bad{background:var(--bad);color:#fff}
+.c.alt{color:var(--sub)}.c.alt .t{font-size:15px;font-weight:600}
+.msg{color:var(--sub);text-align:center;padding:30px 10px}
+.foot{color:var(--sub);font-size:12px;text-align:center;margin-top:14px}
+dialog{margin:auto;border:0;border-radius:14px;background:var(--card);color:var(--txt);padding:16px;width:92%;max-width:420px}
+dialog::backdrop{background:#000a}
+label{display:block;font-size:13px;color:var(--sub);margin-top:10px}
+input{width:100%;padding:9px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--txt);font-size:15px;margin-top:4px}
+.btns{display:flex;gap:8px;margin-top:14px}.btns button{flex:1;padding:10px;border:0;border-radius:10px;font-weight:600}
+.pri{background:var(--txt);color:var(--bg)}.sec{background:var(--line);color:var(--txt)}
+small{color:var(--sub);font-size:12px}
+</style>
+</head>
+<body>
+<header>
+  <div class="tabs">
+    <button data-dir="go">去程</button>
+    <button data-dir="back">回程</button>
+  </div>
+  <div class="row">
+    <div class="days"><button data-day="0">今天</button><button data-day="1">明天</button></div>
+    <button class="icon" id="reload" title="重新抓取">↻</button>
+    <button class="icon" id="gear" title="設定">⚙︎</button>
+  </div>
+  <div class="route" id="route"></div>
+</header>
+<main id="list"><div class="msg">載入中…</div></main>
+<div class="foot" id="foot"></div>
+
+<dialog id="dlg">
+  <b>設定</b>
+  <label>轉乘緩衝（分鐘，高鐵新竹站 ↔ 台鐵六家站）<input id="buf" type="number" min="0" max="60"></label>
+  <label>顯示幾班<input id="cnt" type="number" min="3" max="30"></label>
+  <label>TDX Client ID（選填）<input id="cid" autocomplete="off"></label>
+  <label>TDX Client Secret（選填）<input id="csec" autocomplete="off"></label>
+  <small>不填也能用（匿名額度較少）。到 tdx.transportdata.tw 免費註冊可取得金鑰，只存在你手機上。</small>
+  <div class="btns"><button class="sec" id="cancel">取消</button><button class="pri" id="save">儲存</button></div>
+</dialog>
+
+<script>
+const API = 'https://tdx.transportdata.tw/api/basic';
+const AUTH = 'https://tdx.transportdata.tw/auth/realms/TDXConnect/protocol/openid-connect/token';
+// 站名（以名稱查 ID，查不到時用備用 ID）
+const ST = {
+  hsrA: {name:'桃園', fb:'1020'},   // 高鐵桃園
+  hsrB: {name:'新竹', fb:'1030'},   // 高鐵新竹
+  traA: {name:'六家', fb:null},     // 台鐵六家（連通高鐵新竹站）
+  traB: {name:'新莊', fb:null},     // 台鐵新莊（六家線）
+};
+
+// ---------- 小工具 ----------
+const $ = s => document.querySelector(s);
+const store = {
+  get(k, d){ try{ const v = localStorage.getItem(k); return v==null ? d : JSON.parse(v); }catch(e){ return d; } },
+  set(k, v){ try{ localStorage.setItem(k, JSON.stringify(v)); }catch(e){} }
+};
+const pad = n => String(n).padStart(2,'0');
+const ymd = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+const toMin = s => { const [h,m] = s.split(':').map(Number); return h*60+m; };
+const nowMin = () => { const d = new Date(); return d.getHours()*60+d.getMinutes(); };
+const zh = o => (o && (o.Zh_tw || o.Zh || o)) || '';
+
+let cfg = Object.assign({buf:8, cnt:8, cid:'', csec:''}, store.get('cfg', {}));
+const qs = new URLSearchParams(location.search);
+let dir = qs.get('dir') || store.get('dir', new Date().getHours() < 14 ? 'go' : 'back');
+let day = 0;
+
+// ---------- TDX ----------
+async function token(){
+  if(!cfg.cid || !cfg.csec) return null;
+  const t = store.get('tok');
+  if(t && t.exp > Date.now()) return t.v;
+  const r = await fetch(AUTH, {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body:new URLSearchParams({grant_type:'client_credentials', client_id:cfg.cid, client_secret:cfg.csec})});
+  if(!r.ok) throw new Error('TDX 金鑰驗證失敗（'+r.status+'）');
+  const j = await r.json();
+  store.set('tok', {v:j.access_token, exp:Date.now() + (j.expires_in-300)*1000});
+  return j.access_token;
+}
+async function get(path){
+  const tk = await token();
+  const r = await fetch(API + path + (path.includes('?')?'&':'?') + '%24format=JSON',
+    {headers: tk ? {authorization:'Bearer '+tk} : {}});
+  if(r.status === 429) throw new Error('今日免費查詢額度用完，請在設定填 TDX 金鑰');
+  if(!r.ok) throw new Error('TDX 讀取失敗（'+r.status+'）');
+  return r.json();
+}
+async function stationIds(){
+  let ids = store.get('ids');
+  if(ids && ids.v === 1) return ids;
+  ids = {v:1};
+  try{
+    const h = await get('/v2/Rail/THSR/Station');
+    for(const k of ['hsrA','hsrB']){
+      const s = h.find(x => zh(x.StationName).replace('站','') === ST[k].name);
+      ids[k] = s ? s.StationID : ST[k].fb;
+    }
+  }catch(e){ ids.hsrA = ST.hsrA.fb; ids.hsrB = ST.hsrB.fb; }
+  const t = await get('/v3/Rail/TRA/Station');
+  const list = t.Stations || t;
+  for(const k of ['traA','traB']){
+    const s = list.find(x => zh(x.StationName).replace('站','') === ST[k].name);
+    if(!s) throw new Error('找不到台鐵'+ST[k].name+'站');
+    ids[k] = s.StationID;
+  }
+  store.set('ids', ids);
+  return ids;
+}
+async function hsr(o, d, date){
+  const a = await get(`/v2/Rail/THSR/DailyTimetable/OD/${o}/to/${d}/${date}`);
+  return a.map(x => ({no:x.DailyTrainInfo.TrainNo, dep:x.OriginStopTime.DepartureTime, arr:x.DestinationStopTime.ArrivalTime}))
+          .sort((p,q) => toMin(p.dep) - toMin(q.dep));
+}
+async function tra(o, d, date){
+  const j = await get(`/v3/Rail/TRA/DailyTrainTimetable/OD/${o}/to/${d}/${date}`);
+  const tts = j.TrainTimetables || j;
+  return tts.map(x => {
+    const st = x.StopTimes;
+    const a = st.find(s => s.StationID === o) || st[0];
+    const b = st.find(s => s.StationID === d) || st[st.length-1];
+    return {no:x.TrainInfo.TrainNo, type:zh(x.TrainInfo.TrainTypeName).replace(/\(.*\)/,''), dep:a.DepartureTime, arr:b.ArrivalTime};
+  }).sort((p,q) => toMin(p.dep) - toMin(q.dep));
+}
+async function load(date, force){
+  const key = 'tt_' + date;
+  let c = store.get(key);
+  if(c && !force) return c;
+  const ids = await stationIds();
+  c = {
+    go:  {a: await hsr(ids.hsrA, ids.hsrB, date), b: await tra(ids.traA, ids.traB, date)},
+    back:{a: await tra(ids.traB, ids.traA, date), b: await hsr(ids.hsrB, ids.hsrA, date)},
+    at: Date.now()
+  };
+  // 只保留近幾天的快取
+  try{ Object.keys(localStorage).filter(k => k.startsWith('tt_') && k < 'tt_' + ymd(new Date(Date.now()-864e5))).forEach(k => localStorage.removeItem(k)); }catch(e){}
+  store.set(key, c);
+  return c;
+}
+
+// ---------- 畫面 ----------
+function wcls(w){ return w <= 15 ? 'ok' : w <= 30 ? 'mid' : 'bad'; }
+function render(tt){
+  const g = tt[dir];
+  const first = dir === 'go' ? 'hsr' : 'tra', second = dir === 'go' ? 'tra' : 'hsr';
+  const name = {hsr:'高鐵', tra:'台鐵'};
+  $('#route').textContent = dir === 'go'
+    ? '高鐵 桃園 → 新竹 ⇢ 台鐵 六家 → 新莊'
+    : '台鐵 新莊 → 六家 ⇢ 高鐵 新竹 → 桃園';
+  const now = day === 0 ? nowMin() : -1;
+  // 顯示：前 1 班剛開走的 + 之後 cnt 班
+  let idx = g.a.findIndex(x => toMin(x.dep) >= now);
+  if(idx < 0) idx = g.a.length;
+  const rows = g.a.slice(Math.max(0, idx-1), idx + cfg.cnt);
+  if(!rows.length){ $('#list').innerHTML = '<div class="msg">今天已無班次，請切到「明天」</div>'; return; }
+  $('#list').innerHTML = rows.map(x => {
+    const ready = toMin(x.arr) + cfg.buf;
+    const conns = g.b.filter(y => toMin(y.dep) >= ready).slice(0, 2);
+    const cs = conns.length ? conns.map((y,i) => {
+      const w = toMin(y.dep) - toMin(x.arr);
+      return `<div class="c ${i?'alt':''}"><span class="tag ${second}">${name[second]}</span>
+        <span class="t">${y.dep}</span><span class="arr">→ ${y.arr}</span>
+        ${i ? '' : `<span class="w ${wcls(w)}">等 ${w} 分</span>`}
+        <span class="no">${y.type ? y.type+' ' : ''}${y.no}</span></div>`;
+    }).join('') : '<div class="c alt">無可銜接班次</div>';
+    const gone = toMin(x.dep) < now;
+    return `<div class="card ${gone?'gone':''}">
+      <div class="leg"><span class="tag ${first}">${name[first]}</span>
+        <span class="t">${x.dep}</span><span class="arr">→ ${x.arr}</span>
+        <span class="no">${gone ? '已開走 · ' : ''}${x.type ? x.type+' ' : ''}${x.no}</span></div>
+      <div class="conn">${cs}</div></div>`;
+  }).join('');
+}
+async function refresh(force){
+  document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.dir === dir));
+  document.querySelectorAll('.days button').forEach(b => b.classList.toggle('on', +b.dataset.day === day));
+  const date = ymd(new Date(Date.now() + day*864e5));
+  try{
+    const tt = await load(date, force);
+    render(tt);
+    $('#foot').textContent = `${date} 時刻 · 轉乘緩衝 ${cfg.buf} 分 · 更新於 ${new Date(tt.at).toLocaleTimeString('zh-TW',{hour:'2-digit',minute:'2-digit'})}`;
+  }catch(e){
+    $('#list').innerHTML = `<div class="msg">⚠️ ${e.message}</div>`;
+  }
+}
+
+// ---------- 事件 ----------
+document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => { dir = b.dataset.dir; store.set('dir', dir); refresh(); });
+document.querySelectorAll('.days button').forEach(b => b.onclick = () => { day = +b.dataset.day; refresh(); });
+$('#reload').onclick = () => { $('#list').innerHTML = '<div class="msg">重新抓取中…</div>'; refresh(true); };
+$('#gear').onclick = () => { $('#buf').value = cfg.buf; $('#cnt').value = cfg.cnt; $('#cid').value = cfg.cid; $('#csec').value = cfg.csec; $('#dlg').showModal(); };
+$('#cancel').onclick = () => $('#dlg').close();
+$('#save').onclick = () => {
+  cfg = {buf:+$('#buf').value || 0, cnt:+$('#cnt').value || 8, cid:$('#cid').value.trim(), csec:$('#csec').value.trim()};
+  store.set('cfg', cfg); store.set('tok', null); $('#dlg').close(); refresh();
+};
+// 回到前景或每分鐘自動更新「現在時間」
+document.addEventListener('visibilitychange', () => { if(!document.hidden) refresh(); });
+setInterval(() => { if(!document.hidden) refresh(); }, 60000);
+if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{});
+refresh();
+</script>
+</body>
+</html>
